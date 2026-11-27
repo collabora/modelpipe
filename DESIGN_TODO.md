@@ -5,10 +5,6 @@ tracked in that repo's `design/TODO.md`, not here.
 
 ## GPU effects and device paths
 
-- **Sync `mp_cudatovulkan` on the GPU.** It waits on the host for each copy
-  with `cuStreamSynchronize`. Export a Vulkan semaphore to CUDA and signal it
-  after the copy instead.
-
 - **Route `mp_overlay` to the GPU overlay on glass2glass.** `mp-launch` maps
   `mp_overlay` to `analyticsoverlay`. For a CUDA decode, emit `cudatowgpu !
   wgpucolorconvert ! vellooverlay` instead, once glass2glass registers those

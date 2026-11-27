@@ -148,10 +148,12 @@ MP_BACKEND=gst python mp-launch.py filesrc location=data/people.mp4 ! qtdemux ! 
   ! mp_overlay meta-path=data/sample_metadata.json tracking=false ! fakesink sync=false
 ```
 
-`mp_cudatovulkan` copies CUDA frames into Vulkan images on the same GPU, device
-to device, so a CUDA detector feeds the Vulkan overlay without a copy to the
-host. It gives its Vulkan device to the Vulkan elements after it, the device
-of the GPU that CUDA device 0 is on, and a frame on another CUDA device fails.
+`mp_cudatovulkan` copies CUDA frames into Vulkan images on the same GPU, so a
+CUDA detector can feed the Vulkan overlay without a host copy. CUDA signals an
+exported Vulkan timeline semaphore after each copy, and the Vulkan graphics
+queue waits on it before using the image. The bridge gives downstream Vulkan
+elements that queue and the Vulkan device that matches CUDA device 0. It
+rejects frames from other CUDA devices.
 The element exists on the gst backend on Linux only. The Windows GStreamer
 packages have no Vulkan plugin. The example downloads the frames to show them
 in `gtkwaylandsink`, a resizable window. `vulkansink` opens a 320x240 window on

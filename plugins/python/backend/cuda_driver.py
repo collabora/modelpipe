@@ -29,6 +29,20 @@ CUDA_DRIVER_SIGNATURES = {
     "cuStreamSynchronize": [ctypes.c_void_p],
     "cuImportExternalMemory": [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p],
     "cuDestroyExternalMemory": [ctypes.c_void_p],
+    "cuImportExternalSemaphore": [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p],
+    "cuDestroyExternalSemaphore": [ctypes.c_void_p],
+    "cuWaitExternalSemaphoresAsync": [
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_void_p,
+        ctypes.c_uint,
+        ctypes.c_void_p,
+    ],
+    "cuSignalExternalSemaphoresAsync": [
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_void_p,
+        ctypes.c_uint,
+        ctypes.c_void_p,
+    ],
     "cuExternalMemoryGetMappedMipmappedArray": [
         ctypes.POINTER(ctypes.c_void_p),
         ctypes.c_void_p,

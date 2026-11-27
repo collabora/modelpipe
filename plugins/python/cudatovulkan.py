@@ -7,6 +7,8 @@
 
 import ctypes
 import time
+from concurrent.futures import ThreadPoolExecutor
+from threading import Lock
 
 from log.global_logger import GlobalLogger
 import backend
@@ -24,7 +26,7 @@ try:
     from gi.repository import GstVulkan  # noqa: E402
 
     from backend import post_error
-    from backend.cuda_driver import call_cuda_driver, current_cuda_context
+    from backend.cuda_driver import current_cuda_context
 
     if backend.BACKEND == "gst":
         from backend.gst.cuda_memory import (
@@ -46,6 +48,7 @@ try:
             current_cuda_device_uuid,
             vulkan_device_index_for_cuda,
         )
+        from backend.gst.cuda_vulkan_sync import SEMAPHORE_EXTENSIONS
         from backend.gst import gst_vulkan
 except (ImportError, ValueError) as e:
     CAN_REGISTER_ELEMENT = False
@@ -91,10 +94,13 @@ class CudaToVulkan(GstBase.BaseTransform):
         super().__init__()
         self.instance = None
         self.device = None
+        self.queue = None
+        self.device_lock = Lock()
         self.cuda_uuid = None
         self.cuda_context = None
         self.video_info = None
         self.images = []
+        self.completion_worker = None
         # downstream Vulkan elements ask for a device before the first frame arrives
         self.context_probe = gst_vulkan.answer_context_queries(
             self.get_static_pad("src"), self.vulkan_context
@@ -114,7 +120,11 @@ class CudaToVulkan(GstBase.BaseTransform):
         return transformed
 
     def do_set_caps(self, incaps, outcaps):
-        self.video_info = GstVideo.VideoInfo.new_from_caps(incaps)
+        video_info = GstVideo.VideoInfo.new_from_caps(incaps)
+        if self.video_info is not None and not self.video_info.is_equal(video_info):
+            if not self.release_images():
+                return False
+        self.video_info = video_info
         return True
 
     def vulkan_context(self, context_type):
@@ -127,11 +137,16 @@ class CudaToVulkan(GstBase.BaseTransform):
                 GstVulkan.context_set_vulkan_device,
                 lambda: self.device,
             ),
+            GstVulkan.VULKAN_QUEUE_CONTEXT_TYPE_STR: (
+                GstVulkan.context_set_vulkan_queue,
+                lambda: self.queue,
+            ),
         }
         if context_type not in setters:
             return None
         try:
-            self.open_vulkan_device()
+            with self.device_lock:
+                self.open_vulkan_device()
         except Exception as exception:
             post_error(self, "no Vulkan device shares memory with CUDA", exception)
             return None
@@ -149,11 +164,15 @@ class CudaToVulkan(GstBase.BaseTransform):
         device = GstVulkan.VulkanDevice.new_with_index(
             instance, vulkan_device_index_for_cuda(instance, self.cuda_uuid)
         )
-        for extension in EXTERNAL_MEMORY_EXTENSIONS:
+        for extension in (*EXTERNAL_MEMORY_EXTENSIONS, *SEMAPHORE_EXTENSIONS):
             if not device.enable_extension(extension):
                 raise RuntimeError(f"the Vulkan device lacks {extension}")
         device.open()
+        queue = gst_vulkan.select_graphics_queue(device)
+        if queue is None:
+            raise RuntimeError("the Vulkan device has no graphics queue")
         self.instance = instance
+        self.queue = queue
         self.device = device
 
     def do_prepare_output_buffer(self, inbuf):
@@ -176,8 +195,9 @@ class CudaToVulkan(GstBase.BaseTransform):
         if self.device is None:
             raise RuntimeError("no downstream Vulkan element asked for a device")
         map_info = GstMapInfo()
+        buffer_address = gst_vulkan.mini_object_address(inbuf)
         if not gstreamer_library().gst_buffer_map_range(
-            gst_vulkan.mini_object_address(inbuf),
+            buffer_address,
             VIDEO_MEMORY,
             MAPPED_MEMORY_COUNT,
             ctypes.byref(map_info),
@@ -186,9 +206,8 @@ class CudaToVulkan(GstBase.BaseTransform):
             raise RuntimeError("could not map the CUDA memory of the frame")
         try:
             gst_cuda = gst_cuda_library()
-            cuda_context = gst_cuda.gst_cuda_context_get_handle(
-                GstCudaMemory.from_address(map_info.memory).context
-            )
+            gst_cuda_context = GstCudaMemory.from_address(map_info.memory).context
+            cuda_context = gst_cuda.gst_cuda_context_get_handle(gst_cuda_context)
             producer_stream = gst_cuda.gst_cuda_memory_get_stream(map_info.memory)
             stream = (
                 gst_cuda.gst_cuda_stream_get_handle(producer_stream)
@@ -197,19 +216,23 @@ class CudaToVulkan(GstBase.BaseTransform):
             )
             with current_cuda_context(cuda_context):
                 self.check_cuda_context(cuda_context)
-                image = self.free_image()
+                image = self.free_image(gst_cuda_context)
                 # the copy queues behind the producer's writes on its stream
-                image.copy_from(
-                    map_info.data,
-                    row_pitch(inbuf, self.video_info.width, CHANNEL_COUNT),
-                    stream,
-                )
-                call_cuda_driver("cuStreamSynchronize", stream)
+                try:
+                    image.copy_from(
+                        buffer_address,
+                        map_info.data,
+                        row_pitch(inbuf, self.video_info.width, CHANNEL_COUNT),
+                        stream,
+                        self.completion_worker,
+                    )
+                except Exception:
+                    self.images.remove(image)
+                    image.release()
+                    raise
             return image
         finally:
-            gstreamer_library().gst_buffer_unmap(
-                gst_vulkan.mini_object_address(inbuf), ctypes.byref(map_info)
-            )
+            gstreamer_library().gst_buffer_unmap(buffer_address, ctypes.byref(map_info))
 
     def check_cuda_context(self, cuda_context):
         if self.cuda_context is None:
@@ -221,7 +244,7 @@ class CudaToVulkan(GstBase.BaseTransform):
         if cuda_context != self.cuda_context:
             raise RuntimeError("the frames moved to another CUDA context")
 
-    def free_image(self):
+    def free_image(self, gst_cuda_context):
         deadline = time.monotonic() + FREE_IMAGE_TIMEOUT_SECONDS
         while True:
             for image in self.images:
@@ -230,7 +253,8 @@ class CudaToVulkan(GstBase.BaseTransform):
             if len(self.images) < SHARED_IMAGE_LIMIT:
                 self.images.append(
                     SharedImage(
-                        self.device,
+                        self.queue,
+                        gst_cuda_context,
                         self.cuda_context,
                         self.video_info.width,
                         self.video_info.height,
@@ -244,12 +268,29 @@ class CudaToVulkan(GstBase.BaseTransform):
                 )
             time.sleep(FREE_IMAGE_POLL_SECONDS)
 
-    def do_stop(self):
-        for image in self.images:
-            image.release()
-        self.images = []
-        self.cuda_context = None
+    def do_start(self):
+        self.completion_worker = ThreadPoolExecutor(max_workers=1)
         return True
+
+    def release_images(self):
+        finished = True
+        while self.images:
+            try:
+                self.images.pop().release()
+            except Exception as exception:
+                post_error(
+                    self, "finishing a CUDA to Vulkan transfer failed", exception
+                )
+                finished = False
+        return finished
+
+    def do_stop(self):
+        try:
+            return self.release_images()
+        finally:
+            self.completion_worker.shutdown()
+            self.completion_worker = None
+            self.cuda_context = None
 
 
 if CAN_REGISTER_ELEMENT and backend.BACKEND == "gst":

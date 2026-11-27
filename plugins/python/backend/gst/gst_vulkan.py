@@ -9,6 +9,7 @@ import ctypes
 import ctypes.util
 
 import gi
+from gi._gi import pygobject_new_full
 
 gi.require_version("Gst", "1.0")
 from gi.repository import Gst  # noqa: E402
@@ -30,6 +31,11 @@ def declare(library, signatures):
         function.argtypes = argument_types
 
 
+def check_vulkan(function_name, result):
+    if result != 0:
+        raise RuntimeError(f"{function_name} failed with VkResult {result}")
+
+
 # introspection types SPIR-V as a string and Vulkan handles as opaque records
 gstreamer_library = load_library("gstreamer-1.0")
 declare(
@@ -42,6 +48,8 @@ declare(
         "gst_memory_unmap": (None, [ctypes.c_void_p, ctypes.POINTER(GstMapInfo)]),
         "gst_mini_object_ref": (ctypes.c_void_p, [ctypes.c_void_p]),
         "gst_mini_object_unref": (None, [ctypes.c_void_p]),
+        "gst_object_ref": (ctypes.c_void_p, [ctypes.c_void_p]),
+        "gst_object_unref": (None, [ctypes.c_void_p]),
         "gst_buffer_append_memory": (None, [ctypes.c_void_p, ctypes.c_void_p]),
         "gst_query_parse_context_type": (
             ctypes.c_int,
@@ -61,6 +69,7 @@ declare(
     },
 )
 vulkan_library = load_library("gstvulkan-1.0")
+vulkan_loader = load_library("vulkan")
 declare(
     vulkan_library,
     {
@@ -110,6 +119,10 @@ declare(
         "gst_vulkan_device_get_proc_address": (
             ctypes.c_void_p,
             [ctypes.c_void_p, ctypes.c_char_p],
+        ),
+        "gst_vulkan_device_select_queue": (
+            ctypes.c_void_p,
+            [ctypes.c_void_p, ctypes.c_uint32],
         ),
     },
 )
@@ -200,6 +213,30 @@ class GstVulkanDeviceLayout(ctypes.Structure):
     ]
 
 
+class GstVulkanQueueLayout(ctypes.Structure):
+    _fields_ = [
+        ("parent", GstObjectLayout),
+        ("device", ctypes.c_void_p),
+        ("queue", ctypes.c_void_p),
+        ("family", ctypes.c_uint32),
+    ]
+
+
+class GstVulkanCommandBufferLayout(ctypes.Structure):
+    _fields_ = [("parent", GstMiniObject), ("cmd", ctypes.c_void_p)]
+
+
+def queue_layout(queue):
+    return GstVulkanQueueLayout.from_address(gobject_address(queue))
+
+
+def command_buffer_handle(command_buffer):
+    layout = GstVulkanCommandBufferLayout.from_address(
+        mini_object_address(command_buffer)
+    )
+    return layout.cmd
+
+
 def physical_device_handles(instance):
     layout = GstVulkanInstanceLayout.from_address(gobject_address(instance))
     return [layout.physical_devices[i] for i in range(layout.n_physical_devices)]
@@ -207,3 +244,12 @@ def physical_device_handles(instance):
 
 def device_handle(device):
     return GstVulkanDeviceLayout.from_address(gobject_address(device)).device
+
+
+def select_graphics_queue(device):
+    # GI represents VkQueueFlagBits as an opaque record.
+    graphics_queue_flag = 0x1
+    address = vulkan_library.gst_vulkan_device_select_queue(
+        gobject_address(device), graphics_queue_flag
+    )
+    return pygobject_new_full(address, True) if address else None

@@ -6,24 +6,33 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import ctypes
+import os
 
 from backend.cuda_driver import call_cuda_driver, current_cuda_context
-from backend.gst.cuda_memory import GstMiniObject
+from backend.gst.cuda_memory import GST_PADDING, GstMemory, GstMiniObject
+from backend.gst.cuda_vulkan_sync import (
+    ACCESS_MEMORY_READ_WRITE,
+    IMAGE_LAYOUT_GENERAL,
+    IMAGE_LAYOUT_UNDEFINED,
+    STAGE_ALL_COMMANDS,
+    CudaExternalHandle,
+    ImageHandoff,
+)
 from backend.gst.gst_vulkan import (
+    check_vulkan,
     declare,
     device_handle,
     gobject_address,
     gstreamer_library,
-    load_library,
     physical_device_handles,
     vulkan_library,
+    vulkan_loader,
 )
 
 EXTERNAL_MEMORY_EXTENSIONS = ("VK_KHR_external_memory", "VK_KHR_external_memory_fd")
 VULKAN_FORMATS = {"RGBA": 37, "BGRA": 44}
 CHANNEL_COUNT = 4
 UUID_SIZE = 16
-VK_SUCCESS = 0
 STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO = 5
 STRUCTURE_TYPE_IMAGE_CREATE_INFO = 14
 STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 = 1000059001
@@ -36,7 +45,6 @@ IMAGE_TYPE_2D = 1
 IMAGE_TILING_OPTIMAL = 0
 SAMPLE_COUNT_1 = 1
 SHARING_MODE_EXCLUSIVE = 0
-IMAGE_LAYOUT_UNDEFINED = 0
 IMAGE_USAGE = 0x1 | 0x2 | 0x4 | 0x10
 MEMORY_PROPERTY_DEVICE_LOCAL = 0x1
 HANDLE_TYPE_OPAQUE_FD = 0x1
@@ -50,6 +58,9 @@ CUDA_ARRAY3D_COLOR_ATTACHMENT = 0x20
 CU_MEMORYTYPE_DEVICE = 2
 CU_MEMORYTYPE_ARRAY = 3
 ONLY_OWNER = 1
+SEPARATE_IMAGE_TIMELINE = hasattr(
+    vulkan_library, "gst_vulkan_barrier_memory_info_clear"
+)
 
 
 class VkExtent3D(ctypes.Structure):
@@ -114,6 +125,49 @@ class VkMemoryRequirements(ctypes.Structure):
     ]
 
 
+class VkImageFormatProperties(ctypes.Structure):
+    _fields_ = [
+        ("maxExtent", VkExtent3D),
+        ("maxMipLevels", ctypes.c_uint32),
+        ("maxArrayLayers", ctypes.c_uint32),
+        ("sampleCounts", ctypes.c_uint32),
+        ("maxResourceSize", ctypes.c_uint64),
+    ]
+
+
+class GstVulkanBarrierMemoryInfo(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_int),
+        ("flags", ctypes.c_int),
+        ("queue", ctypes.c_void_p),
+        ("pipeline_stages", ctypes.c_uint64),
+        ("access_flags", ctypes.c_uint64),
+    ]
+
+
+class GstVulkanImageMemoryLayout(ctypes.Structure):
+    # 1.30 moved timeline semaphore state out of GstVulkanBarrierMemoryInfo.
+    _semaphore_fields = (
+        []
+        if SEPARATE_IMAGE_TIMELINE
+        else [("semaphore", ctypes.c_uint64), ("semaphore_value", ctypes.c_uint64)]
+    )
+    _fields_ = [
+        ("parent", GstMemory),
+        ("device", ctypes.c_void_p),
+        ("image", ctypes.c_uint64),
+        ("vk_mem", ctypes.c_void_p),
+        ("create_info", VkImageCreateInfo),
+        ("requirements", VkMemoryRequirements),
+        ("format_properties", VkImageFormatProperties),
+        ("usage", ctypes.c_uint32),
+        ("barrier", GstVulkanBarrierMemoryInfo),
+        *_semaphore_fields,
+        ("barrier_padding", ctypes.c_void_p * GST_PADDING),
+        ("image_layout", ctypes.c_int),
+    ]
+
+
 class VkMemoryGetFdInfo(ctypes.Structure):
     _fields_ = [
         ("sType", ctypes.c_int),
@@ -143,14 +197,10 @@ class VkPhysicalDeviceProperties2(ctypes.Structure):
     ]
 
 
-class CudaExternalMemoryHandle(ctypes.Union):
-    _fields_ = [("fd", ctypes.c_int), ("win32", ctypes.c_void_p * 2)]
-
-
 class CudaExternalMemoryHandleDescription(ctypes.Structure):
     _fields_ = [
         ("type", ctypes.c_int),
-        ("handle", CudaExternalMemoryHandle),
+        ("handle", CudaExternalHandle),
         ("size", ctypes.c_ulonglong),
         ("flags", ctypes.c_uint),
         ("reserved", ctypes.c_uint * 16),
@@ -198,7 +248,6 @@ class CudaMemcpy2D(ctypes.Structure):
     ]
 
 
-vulkan_loader = load_library("vulkan")
 declare(
     vulkan_loader,
     {
@@ -250,12 +299,9 @@ images_awaiting_release = {}
 
 @DestroyNotify
 def release_freed_image(image_key):
-    images_awaiting_release.pop(image_key).destroy_resources()
-
-
-def check_vulkan(function_name, result):
-    if result != VK_SUCCESS:
-        raise RuntimeError(f"{function_name} failed with VkResult {result}")
+    image = images_awaiting_release.pop(image_key, None)
+    if image is not None:
+        image.destroy_resources()
 
 
 def cuda_device_uuid(device_ordinal):
@@ -297,23 +343,30 @@ def vulkan_device_index_for_cuda(instance, cuda_uuid):
 
 
 class SharedImage:
-    def __init__(self, device, cuda_context, width, height, video_format):
-        self.device = device
-        self.cuda_context = cuda_context
+    def __init__(
+        self, queue, gst_cuda_context, cuda_context, width, height, video_format
+    ):
+        self.device = queue.device
+        self.queue = queue
         self.width = width
         self.height = height
-        self.vulkan_device = device_handle(device)
+        self.vulkan_device = device_handle(self.device)
         self.image = ctypes.c_uint64()
         self.device_memory = ctypes.c_uint64()
         self.external_memory = ctypes.c_void_p()
         self.mipmapped_array = ctypes.c_void_p()
         self.array = ctypes.c_void_p()
         self.memory = None
+        self.handoff = None
+        self.pending = None
+        self.cuda_context = cuda_context
+        self.gst_cuda_context = gstreamer_library.gst_object_ref(gst_cuda_context)
         try:
             size = self.create_image(VULKAN_FORMATS[video_format])
             self.import_into_cuda(self.export_fd(), size)
+            self.handoff = ImageHandoff(queue, self.image.value)
             self.memory = vulkan_library.gst_vulkan_image_memory_wrapped(
-                gobject_address(device),
+                gobject_address(self.device),
                 self.image.value,
                 VULKAN_FORMATS[video_format],
                 width,
@@ -442,11 +495,15 @@ class SharedImage:
             numLevels=1,
         )
         with current_cuda_context(self.cuda_context):
-            call_cuda_driver(
-                "cuImportExternalMemory",
-                ctypes.byref(self.external_memory),
-                ctypes.addressof(handle_description),
-            )
+            try:
+                call_cuda_driver(
+                    "cuImportExternalMemory",
+                    ctypes.byref(self.external_memory),
+                    ctypes.addressof(handle_description),
+                )
+            except BaseException:
+                os.close(fd)
+                raise
             call_cuda_driver(
                 "cuExternalMemoryGetMappedMipmappedArray",
                 ctypes.byref(self.mipmapped_array),
@@ -460,11 +517,16 @@ class SharedImage:
                 0,
             )
 
-    # a reference held downstream, by a buffer or an image view, means Vulkan may still read it
     def is_in_use(self):
+        if self.pending is not None:
+            if not self.pending.done():
+                return True
+            self.pending.result()
+            self.pending = None
+        # Downstream buffers and image views keep the memory alive until Vulkan is done.
         return GstMiniObject.from_address(self.memory).refcount > ONLY_OWNER
 
-    def copy_from(self, source_pointer, source_pitch, stream):
+    def copy_from(self, source_buffer, source_pointer, source_pitch, stream, executor):
         copy = CudaMemcpy2D(
             srcMemoryType=CU_MEMORYTYPE_DEVICE,
             srcDevice=source_pointer,
@@ -474,22 +536,57 @@ class SharedImage:
             WidthInBytes=self.width * CHANNEL_COUNT,
             Height=self.height,
         )
-        call_cuda_driver("cuMemcpy2DAsync_v2", ctypes.addressof(copy), stream)
+        value = self.handoff.transfer(copy, stream)
+        reference = gstreamer_library.gst_mini_object_ref(source_buffer)
+        try:
+            self.pending = executor.submit(self.retire_source, value, reference)
+        except BaseException:
+            self.retire_source(value, reference)
+            raise
+        memory = GstVulkanImageMemoryLayout.from_address(self.memory)
+        memory.image_layout = IMAGE_LAYOUT_GENERAL
+        memory.barrier.pipeline_stages = STAGE_ALL_COMMANDS
+        memory.barrier.access_flags = ACCESS_MEMORY_READ_WRITE
+        # Older GstVulkanOperation expects no queue in the barrier for images
+        # that stay on one graphics queue. Otherwise a layout change can be
+        # mistaken for a queue-family transfer.
+        queue = gobject_address(self.queue) if SEPARATE_IMAGE_TIMELINE else None
+        if memory.barrier.queue != queue:
+            if memory.barrier.queue:
+                gstreamer_library.gst_object_unref(memory.barrier.queue)
+            memory.barrier.queue = (
+                gstreamer_library.gst_object_ref(queue) if queue else None
+            )
+
+    def retire_source(self, value, reference):
+        try:
+            self.handoff.wait(value)
+        finally:
+            gstreamer_library.gst_mini_object_unref(reference)
 
     def new_reference(self):
         return gstreamer_library.gst_mini_object_ref(self.memory)
 
     # the image is freed when the last reference to the memory is dropped
     def release(self):
-        gstreamer_library.gst_mini_object_unref(self.memory)
+        try:
+            if self.pending is not None:
+                self.pending.result()
+        finally:
+            gstreamer_library.gst_mini_object_unref(self.memory)
 
     def destroy_resources(self):
-        with current_cuda_context(self.cuda_context):
-            if self.mipmapped_array:
-                call_cuda_driver("cuMipmappedArrayDestroy", self.mipmapped_array)
-            if self.external_memory:
-                call_cuda_driver("cuDestroyExternalMemory", self.external_memory)
-        if self.image:
-            vulkan_loader.vkDestroyImage(self.vulkan_device, self.image, None)
-        if self.device_memory:
-            vulkan_loader.vkFreeMemory(self.vulkan_device, self.device_memory, None)
+        try:
+            with current_cuda_context(self.cuda_context):
+                if self.handoff:
+                    self.handoff.close()
+                if self.mipmapped_array:
+                    call_cuda_driver("cuMipmappedArrayDestroy", self.mipmapped_array)
+                if self.external_memory:
+                    call_cuda_driver("cuDestroyExternalMemory", self.external_memory)
+        finally:
+            gstreamer_library.gst_object_unref(self.gst_cuda_context)
+            if self.image:
+                vulkan_loader.vkDestroyImage(self.vulkan_device, self.image, None)
+            if self.device_memory:
+                vulkan_loader.vkFreeMemory(self.vulkan_device, self.device_memory, None)

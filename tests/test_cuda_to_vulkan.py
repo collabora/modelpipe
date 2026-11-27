@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-os.environ["GST_PLUGIN_PATH"] = str(BASE_DIR / "plugins")
+os.environ.setdefault("GST_PLUGIN_PATH", str(BASE_DIR / "plugins"))
 sys.path.insert(0, str(BASE_DIR / "plugins" / "python"))
 
 gi = pytest.importorskip("gi")
@@ -20,11 +20,12 @@ from gi.repository import Gst  # noqa: E402
 
 Gst.init(None)
 
-from cudatovulkan import CudaToVulkan  # noqa: E402
+from backend.cuda_driver import cuda_driver_library  # noqa: E402
+from cudatovulkan import SHARED_IMAGE_LIMIT, CudaToVulkan  # noqa: E402
 from overlay import Overlay  # noqa: E402
 
 WIDTH, HEIGHT = 160, 120
-FRAME_COUNT = 3
+FRAME_COUNT = 3 * SHARED_IMAGE_LIMIT
 PULL_TIMEOUT = 20 * Gst.SECOND
 ELEMENTS = {"mp_cudatovulkan": CudaToVulkan, "mp_overlay": Overlay}
 for name, element_class in list(ELEMENTS.items()):
@@ -55,7 +56,15 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def gradient_frame(index, video_format):
+@pytest.fixture(autouse=True)
+def refuse_cuda_stream_wait(monkeypatch):
+    def refuse_wait(_stream):
+        raise AssertionError("the bridge waited on the CUDA stream")
+
+    monkeypatch.setattr(cuda_driver_library(), "cuStreamSynchronize", refuse_wait)
+
+
+def gradient_frame(index):
     rows, columns = np.mgrid[0:HEIGHT, 0:WIDTH]
     pixels = np.zeros((HEIGHT, WIDTH, 4), np.uint8)
     pixels[..., 0] = columns + index
@@ -79,7 +88,7 @@ def run(middle, video_format):
     pipeline.set_state(Gst.State.PLAYING)
     try:
         for index in range(FRAME_COUNT):
-            frame = gradient_frame(index, video_format)
+            frame = gradient_frame(index)
             assert (
                 source.emit("push-buffer", Gst.Buffer.new_wrapped(frame.tobytes()))
                 == Gst.FlowReturn.OK
@@ -108,10 +117,10 @@ def run(middle, video_format):
 
 @pytest.mark.parametrize("video_format", ["RGBA", "BGRA"])
 def test_cuda_frames_reach_vulkan_unchanged(video_format):
-    frames = run("", video_format)
+    frames = run("! queue max-size-buffers=4 ", video_format)
 
     for index, frame in enumerate(frames):
-        assert (frame == gradient_frame(index, video_format)).all()
+        assert (frame == gradient_frame(index)).all()
 
 
 def test_vulkan_overlay_draws_on_frames_copied_from_cuda(tmp_path):
@@ -147,7 +156,7 @@ def test_vulkan_overlay_draws_on_frames_copied_from_cuda(tmp_path):
     )
 
     for index, frame in enumerate(frames):
-        expected = gradient_frame(index, "RGBA")
+        expected = gradient_frame(index)
         outline = frame[top, left + 5 : right - 5]
         assert (outline == (255, 0, 0, 255)).all()
         inside = (slice(top + 4, bottom - 4), slice(left + 4, right - 4))
