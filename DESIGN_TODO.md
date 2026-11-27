@@ -5,13 +5,6 @@ tracked in that repo's `design/TODO.md`, not here.
 
 ## GPU effects and device paths
 
-- **Feed `mp_overlay` from the Vulkan decoders.** `vulkanh264dec !
-  vulkancolorconvert` crashes on GStreamer 1.26 and 1.28 (upstream #4623). The
-  decoder emits NV12 as one multi-planar image, and `calculate_reorder_indexes`
-  reads a view for each plane. The upstream fix is per-plane views of that
-  image. Until then, decoded frames reach `mp_overlay` only through
-  `vulkandownload`.
-
 - **Sync `mp_cudatovulkan` on the GPU.** It waits on the host for each copy
   with `cuStreamSynchronize`. Export a Vulkan semaphore to CUDA and signal it
   after the copy instead.

@@ -135,15 +135,27 @@ trails without antialiasing, with Pillow's default font. `cudadownload` drops
 the analytics metadata, so it goes after the last element that reads it.
 
 `mp_overlay` also draws on `video/x-raw(memory:VulkanImage)` RGBA and BGRA
-frames, with shaders on the Vulkan device. `mp_cudatovulkan` copies CUDA frames
-into Vulkan images on the same GPU, device to device, so a CUDA detector feeds
-the Vulkan overlay without a copy to the host. It gives its Vulkan device to
-the Vulkan elements after it, the device of the GPU that CUDA device 0 is on,
-and a frame on another CUDA device fails. The element exists on the gst backend
-on Linux only, the Windows GStreamer packages have no Vulkan plugin. The
-example downloads the frames to show them in `gtkwaylandsink`, a resizable
-window. `vulkansink` opens a 320x240 window on Wayland, and shrinking the frame
-that far drops the 2 pixel box edges.
+frames, with shaders on the Vulkan device. `vulkancolorconvert` converts the
+decoder's NV12 images to RGBA in Vulkan memory with a GStreamer build containing
+the per-plane image view fix. The stock GStreamer 1.28.9 build segfaults on this
+path. The example uses sample boxes from disk and keeps the video frames in
+Vulkan memory from the decoder through the overlay.
+[GStreamer fix](https://github.com/GStreamer/gstreamer/commit/27c8482319e80efbb1e9f208374ad78b323e3350)
+
+```
+MP_BACKEND=gst python mp-launch.py filesrc location=data/people.mp4 ! qtdemux ! h264parse \
+  ! vulkanh264dec ! vulkancolorconvert ! 'video/x-raw(memory:VulkanImage),format=RGBA' \
+  ! mp_overlay meta-path=data/sample_metadata.json tracking=false ! fakesink sync=false
+```
+
+`mp_cudatovulkan` copies CUDA frames into Vulkan images on the same GPU, device
+to device, so a CUDA detector feeds the Vulkan overlay without a copy to the
+host. It gives its Vulkan device to the Vulkan elements after it, the device
+of the GPU that CUDA device 0 is on, and a frame on another CUDA device fails.
+The element exists on the gst backend on Linux only. The Windows GStreamer
+packages have no Vulkan plugin. The example downloads the frames to show them
+in `gtkwaylandsink`, a resizable window. `vulkansink` opens a 320x240 window on
+Wayland, and shrinking the frame that far drops the 2 pixel box edges.
 
 ```
 python mp-launch.py filesrc location=data/people.mp4 ! qtdemux ! h264parse ! nvh264dec ! cudaconvert ! cudascale ! capsfilter caps="video/x-raw(memory:CUDAMemory),format=RGBA,width=1280,height=720" ! mp_yolo model-name=yolo11n engine-name=pytorch device=cuda ! mp_tracker ! mp_cudatovulkan ! mp_overlay ! vulkandownload ! videoconvert ! gtkwaylandsink
