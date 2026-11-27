@@ -77,6 +77,7 @@ class CudaAllocatorMaps:
             def observe(memory, info, size):
                 self.count(info.contents.flags)
                 return original(memory, info, size)
+
         else:
             slot = ctypes.c_void_p.from_address(address + self.offsets["mem_map"])
             original = MAP(slot.value)
@@ -137,9 +138,9 @@ def test_cuda_allocator_observer_detects_host_reads():
 
 def test_decode_detect_anonymize_encode_keeps_cuda_pixels_off_the_host(monkeypatch):
     monkeypatch.chdir(ROOT)
-    assert (ROOT / "yolo11n.pt").is_file(), (
-        "the CUDA regression needs local yolo11n.pt weights"
-    )
+    assert (
+        ROOT / "yolo11n.pt"
+    ).is_file(), "the CUDA regression needs local yolo11n.pt weights"
     for name, element in (("mp_yolo", YOLOTransform), ("mp_anonymize", Anonymize)):
         if Gst.ElementFactory.find(name) is None:
             assert Gst.Element.register(None, name, Gst.Rank.NONE, element)
@@ -197,6 +198,6 @@ def test_decode_detect_anonymize_encode_keeps_cuda_pixels_off_the_host(monkeypat
     assert encoded_frames == FRAME_COUNT
     assert all(count == FRAME_COUNT for count in pad_checks.values()), pad_checks
     assert maps.device_maps > 0, "the observation did not see any CUDA frame maps"
-    assert maps.host_maps == 0, (
-        f"observed {maps.host_maps} host maps of CUDA frame memory"
-    )
+    assert (
+        maps.host_maps == 0
+    ), f"observed {maps.host_maps} host maps of CUDA frame memory"
