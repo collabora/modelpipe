@@ -5,12 +5,6 @@ tracked in that repo's `design/TODO.md`, not here.
 
 ## GPU effects and device paths
 
-- **Measure the complete path before adding another GPU backend.** Benchmark
-  decode, conversion, inference, anonymization and encode together. Record the
-  negotiated memory type and format at every video pad, count frame uploads and
-  downloads, and record explicit stream synchronizations. Add a regression that
-  fails when the tested CUDA pipeline maps frame pixels into system memory.
-
 - **Add an `mp-launch` device-path report.** Read the typed frame capabilities
   and negotiated caps. Report memory types, formats, frame uploads and
   downloads, and explicit stream synchronizations for every video link. Refuse
