@@ -27,6 +27,7 @@
   * an element that reads frames in CUDA memory, right after `nvdec`, is hosted
     on the decoder's NV12 frames with `cuda-frames=true`, and `mp_overlay` on
     those frames is `wgpucolorconvert ! vellooverlay`, which draws on the GPU.
+    g2g inserts its CUDA-to-wgpu bridge at the converter's input.
 
 Everything else is named the same on both: `filesrc`, `decodebin`,
 `videoconvert`, `videoscale`, `autovideosink`. Write the pipeline the way the

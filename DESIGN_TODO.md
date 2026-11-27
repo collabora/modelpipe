@@ -5,16 +5,6 @@ tracked in that repo's `design/TODO.md`, not here.
 
 ## GPU effects and device paths
 
-- **Route `mp_overlay` to the GPU overlay on glass2glass.** `mp-launch` maps
-  `mp_overlay` to `analyticsoverlay`. For a CUDA decode, emit `cudatowgpu !
-  wgpucolorconvert ! vellooverlay` instead, once glass2glass registers those
-  elements for launch lines.
-
-- **Finish `mp_anonymize` validation on a CUDA host.** Run the GStreamer and
-  glass2glass CUDA tests and the documented detector pipeline under both
-  backends. Do not describe the face pipeline as fully GPU-resident while
-  `FaceEngine` passes NumPy frames to InsightFace.
-
 - **Measure the complete path before adding another GPU backend.** Benchmark
   decode, conversion, inference, anonymization and encode together. Record the
   negotiated memory type and format at every video pad, count frame uploads and

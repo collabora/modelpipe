@@ -61,9 +61,10 @@ a line with `decodebin` keeps the element on system memory, spell `qtdemux !
 h264parse ! nvdec`. g2g has no GPU scaler, so mp-launch drops gst's
 `cudaconvert`, `cudascale` and `video/x-raw(memory:CUDAMemory)` caps filter
 after `nvdec`, and the element sees the decoded size. `mp_overlay` on those
-frames becomes `wgpucolorconvert ! vellooverlay show-label=true`, which converts
-the frame to RGBA and draws the boxes and labels on the GPU, and `autovideosink`
-shows it in a window, so the frame never reaches host memory. An element that
+frames becomes `wgpucolorconvert ! vellooverlay show-label=true`. On Linux,
+glass2glass automatically inserts its CUDA-to-wgpu bridge before the converter.
+The converter and Vello keep the video in wgpu textures, and `autovideosink`
+uses `wgpusink` to present those textures in a window. An element that
 writes the frame, such as `mp_depth` with `visualize=true` or `mp_superres`,
 needs `videoconvert` between `nvdec` and it, and `mp_overlay` after a
 `videoconvert` is `analyticsoverlay` on the CPU.
@@ -72,9 +73,14 @@ needs `videoconvert` between `nvdec` and it, and `mp_overlay` after a
 MP_BACKEND=g2g python mp-launch.py filesrc location=data/people.mp4 ! qtdemux ! h264parse ! nvdec ! mp_yolo model-name=yolo11n device=cuda ! mp_tracker ! mp_overlay tracking=true ! autovideosink
 ```
 
-Build `g2g-launch-py` with `--features ml,g2g-plugins/nvdec,g2g-plugins/cuda`
-for `nvdec`, and add `g2g-plugins/cuda-wgpu,g2g-plugins/wgpu-present,g2g-plugins/vello-overlay`
-for the GPU overlay and window.
+Build the launcher from glass2glass with NVDEC, CUDA-to-wgpu interop, wgpu
+presentation, and the Vello overlay enabled. Use the Python environment that
+has the Modelpipe detector dependencies installed.
+
+```bash
+PYO3_PYTHON=$(which python) cargo build --release -p g2g-python --bin g2g-launch-py \
+  --features launch,g2g-plugins/nvdec,g2g-plugins/cuda-wgpu,g2g-plugins/wgpu-present,g2g-plugins/vello-overlay
+```
 
 `analyticsoverlay` and `vellooverlay` have their own properties (`show-label`,
 `show-track`, `show-score`, `thickness`, `mask-alpha`, and on `analyticsoverlay`
@@ -1171,6 +1177,11 @@ detection. `box-expansion` adds a fraction of the box size on every side and
 
 #### Blur detected faces
 
+This example runs under both backends with the `face` extra. `FaceEngine`
+passes NumPy frames in system memory to InsightFace. With the ONNX Runtime CUDA
+provider, InsightFace runs inference on the GPU. The blur operates on the
+system-memory RGBA frames.
+
 ```
 python mp-launch.py filesrc location=data/people.mp4 ! decodebin name=d \
   d. ! queue ! videoconvertscale ! "video/x-raw,format=RGBA,width=640,height=480" \
@@ -1179,8 +1190,19 @@ python mp-launch.py filesrc location=data/people.mp4 ! decodebin name=d \
   ! videoconvert ! autovideosink sync=false
 ```
 
-The element also draws directly on `CUDAMemory`. A CUDA detector such as
-`mp_yolo` can feed it without downloading the frame.
+#### Blur detections on CUDA frames
+
+This pipeline keeps video frames in CUDA memory from decode through
+anonymization. GStreamer processes CUDA RGBA frames. With `MP_BACKEND=g2g`,
+`mp-launch` passes CUDA NV12 frames to the hosted detector and anonymizer. The
+anonymizer converts to RGBA for drawing and returns NV12 on the GPU.
+
+```
+python mp-launch.py filesrc location=data/people.mp4 ! qtdemux ! h264parse ! nvh264dec \
+  ! cudaconvert ! 'video/x-raw(memory:CUDAMemory),format=RGBA' \
+  ! mp_yolo model-name=yolo11n engine-name=pytorch device=cuda \
+  ! mp_anonymize mode=blur box-expansion=0.1 edge-fade=8 ! fakesink sync=false
+```
 
 ### Optical Flow
 

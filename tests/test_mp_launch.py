@@ -444,13 +444,19 @@ def test_an_element_after_one_on_cuda_frames_takes_them_too(shells):
     )
 
 
-def test_the_overlay_on_cuda_frames_draws_on_the_gpu(shells):
-    pipeline = "nvdec ! mp_yolo device=cuda ! mp_overlay tracking=true ! autovideosink"
+@pytest.mark.parametrize("decoder", ["nvdec", "nvh264dec"])
+def test_the_overlay_on_cuda_frames_draws_on_the_gpu(shells, decoder):
+    pipeline = (
+        f"{decoder} ! mp_yolo device=cuda ! mp_tracker "
+        "! mp_overlay tracking=true ! autovideosink"
+    )
     assert (
         mp_launch.rewrite_for_g2g(pipeline.split(), shells)
         == (
-            "nvdec ! pyelement module=yolo class=YOLOTransform cuda-frames=true "
-            "format=NV12 device=cuda ! wgpucolorconvert ! vellooverlay "
+            f"{decoder} ! pyelement module=yolo class=YOLOTransform cuda-frames=true "
+            "format=NV12 device=cuda ! pyelement module=tracker "
+            "class=TrackerTransform cuda-frames=true format=NV12 "
+            "! wgpucolorconvert ! vellooverlay "
             "show-label=true show-track=true ! autovideosink"
         ).split()
     )
@@ -661,6 +667,39 @@ def g2g_pipeline(*segments):
         text=True,
         timeout=120,
     )
+
+
+@pytest.mark.skipif(
+    os.environ.get("G2G_TEST_CUDA_OVERLAY") != "1",
+    reason="set G2G_TEST_CUDA_OVERLAY=1 with CUDA hardware and a CUDA-to-wgpu/Vello launcher",
+)
+def test_glass2glass_inserts_the_cuda_bridge_for_overlay(shells, tmp_path):
+    clip = Path(__file__).resolve().parent.parent / "data" / "document.mp4"
+    trace = tmp_path / "cuda-overlay.json"
+    pipeline = [
+        "filesrc",
+        f"location={clip.as_posix()}",
+        *"! qtdemux ! h264parse ! nvdec ! mp_overlay tracking=true ! fakesink".split(),
+    ]
+    result = g2g_pipeline(
+        "--threads", "--trace", str(trace), *mp_launch.rewrite_for_g2g(pipeline, shells)
+    )
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+
+    events = json.loads(trace.read_text(encoding="utf-8"))["traceEvents"]
+    working_processes = {event["pid"] for event in events if event.get("cat") == "work"}
+    stages = {
+        event["args"]["name"]
+        for event in events
+        if event["name"] == "process_name" and event["pid"] in working_processes
+    }
+    assert {
+        "NvDec0",
+        "CudaToWgpu0",
+        "WgpuColorConvert0",
+        "VelloAnalyticsOverlay0",
+    } <= stages
+    assert not {"CudaDownload0", "WgpuDownload0", "AnalyticsOverlay0"} & stages
 
 
 #: Enough of a pipeline to negotiate raw video into the element under test.
