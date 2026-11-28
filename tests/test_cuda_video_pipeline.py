@@ -1,5 +1,3 @@
-"""Hardware regression for the NVDEC-to-NVENC pipeline in benchmarks/README.md."""
-
 import ctypes
 import os
 import sys
@@ -46,8 +44,6 @@ MAP_FULL = ctypes.CFUNCTYPE(
 
 
 class CudaAllocatorMaps:
-    """Count maps at GstAllocator, including calls made by native elements."""
-
     def __init__(self):
         self.slots = {}
         self.device_maps = 0

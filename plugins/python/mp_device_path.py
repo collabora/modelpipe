@@ -1,8 +1,6 @@
 # Copyright (C) 2026 Collabora Ltd.
 # SPDX-License-Identifier: MPL-2.0
 
-"""Report GStreamer's negotiated video links while its pipeline runs."""
-
 import sys
 
 import gi
@@ -121,8 +119,7 @@ class DevicePath:
         caps = event.parse_caps()
         spec = video(caps)
         if pad.get_direction() == Gst.PadDirection.SINK:
-            # A transform can emit its output CAPS before the input CAPS
-            # become sticky. Capture the input ahead of its event handler.
+            # transforms can push output CAPS before their input CAPS event is sticky
             self.input_caps[pad] = spec
             return Gst.PadProbeReturn.OK
         peer = pad.get_peer()

@@ -277,7 +277,7 @@ class ImageHandoff:
         begin = VkCommandBufferBeginInfo(sType=STYPE_COMMAND_BUFFER_BEGIN_INFO)
         barrier = VkImageMemoryBarrier(
             sType=STYPE_IMAGE_MEMORY_BARRIER,
-            # CUDA replaces every pixel, so the previous Vulkan layout can be discarded.
+            # CUDA overwrites every pixel
             oldLayout=IMAGE_LAYOUT_UNDEFINED if release else IMAGE_LAYOUT_GENERAL,
             newLayout=IMAGE_LAYOUT_GENERAL,
             srcQueueFamilyIndex=self.queue_family if release else QUEUE_FAMILY_EXTERNAL,
@@ -361,7 +361,6 @@ class ImageHandoff:
             )
             self.submit(self.acquire, wait=copy_value, signal=acquire_value)
         except BaseException:
-            # Nothing is handed downstream on submission failure. Drain any work already queued.
             self.wait(release_value)
             call_cuda_driver("cuStreamSynchronize", stream)
             raise

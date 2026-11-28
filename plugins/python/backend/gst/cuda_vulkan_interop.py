@@ -523,7 +523,7 @@ class SharedImage:
                 return True
             self.pending.result()
             self.pending = None
-        # Downstream buffers and image views keep the memory alive until Vulkan is done.
+        # downstream buffers and image views have a reference until Vulkan is done with the image
         return GstMiniObject.from_address(self.memory).refcount > ONLY_OWNER
 
     def copy_from(self, source_buffer, source_pointer, source_pitch, stream, executor):
@@ -547,9 +547,7 @@ class SharedImage:
         memory.image_layout = IMAGE_LAYOUT_GENERAL
         memory.barrier.pipeline_stages = STAGE_ALL_COMMANDS
         memory.barrier.access_flags = ACCESS_MEMORY_READ_WRITE
-        # Older GstVulkanOperation expects no queue in the barrier for images
-        # that stay on one graphics queue. Otherwise a layout change can be
-        # mistaken for a queue-family transfer.
+        # GstVulkanOperation before 1.30 can record a layout change as a queue family transfer
         queue = gobject_address(self.queue) if SEPARATE_IMAGE_TIMELINE else None
         if memory.barrier.queue != queue:
             if memory.barrier.queue:
