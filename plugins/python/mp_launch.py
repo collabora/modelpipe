@@ -49,7 +49,7 @@ from typing import NamedTuple
 _PLUGINS = Path(__file__).resolve().parent.parent
 CHECKOUT_PLUGINS = _PLUGINS if _PLUGINS.name == "plugins" else None
 
-USAGE = "usage: mp-launch <element> [key=value ...] ! <element> ! ..."
+USAGE = "usage: mp-launch [--device-path] <element> [key=value ...] ! <element> ! ..."
 
 #: The g2g launcher, and the checkout it is built in, looked for beside this one.
 G2G_LAUNCH_NAME = "g2g-launch-py"
@@ -383,7 +383,7 @@ def element_name(node, constants):
     return None
 
 
-def rewrite_for_g2g(argv, shells):
+def rewrite_for_g2g(argv, shells, *, device_path=False):
     """Translate `gst-launch` arguments into the ones `g2g-launch-py` takes.
 
     Works on the argument list rather than one joined string so a property value
@@ -412,7 +412,10 @@ def rewrite_for_g2g(argv, shells):
         if upstream_on_cuda and converts_cuda_frames(segment):
             rewritten.pop()
             continue
-        if upstream_on_cuda and segment[0] in DOWNLOADING_CONVERTERS:
+        downloads = segment[0] in DOWNLOADING_CONVERTERS and (
+            not device_path or segment[0] == "cudadownload"
+        )
+        if upstream_on_cuda and downloads:
             consumer = first_after_converters(parts, index)
             if consumer is not None and takes_system_rgba(parts[consumer], shells):
                 rewritten.extend(CUDA_TO_SYSTEM_RGBA)
@@ -708,16 +711,21 @@ def launch_environment():
 
 
 # windows appends .exe only to a name without an extension, and ".0" counts as one
+def gst_environment():
+    env = launch_environment()
+    if CHECKOUT_PLUGINS:
+        key = (
+            "GST_PLUGIN_PATH_1_0" if "GST_PLUGIN_PATH_1_0" in env else "GST_PLUGIN_PATH"
+        )
+        env[key] = _prepend_path(env.get(key), CHECKOUT_PLUGINS)
+    return env
+
+
 def gst_command(argv):
     gst_launch = shutil.which("gst-launch-1.0")
     if gst_launch is None:
         raise SystemExit("mp-launch: gst-launch-1.0 is not on PATH")
-    env = launch_environment()
-    if CHECKOUT_PLUGINS:
-        env["GST_PLUGIN_PATH"] = _prepend_path(
-            env.get("GST_PLUGIN_PATH"), CHECKOUT_PLUGINS
-        )
-    return [gst_launch, *argv], env
+    return [gst_launch, *argv], gst_environment()
 
 
 def g2g_binary():
@@ -754,14 +762,39 @@ def g2g_command(pipeline):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
+    if argv == ["--help"] or argv == ["-h"]:
+        print(USAGE)
+        return 0
+    device_path = argv[:1] == ["--device-path"]
+    if device_path:
+        argv = argv[1:]
     if not argv:
         raise SystemExit(USAGE)
 
     backend = os.environ.get("MP_BACKEND", "gst").lower()
     if backend == "gst":
-        command, env = gst_command(argv)
+        if device_path:
+            command = [
+                sys.executable,
+                str(Path(__file__).with_name("mp_device_path.py")),
+                *argv,
+            ]
+            env = gst_environment()
+        else:
+            command, env = gst_command(argv)
     elif backend == "g2g":
-        command, env = g2g_command(rewrite_for_g2g(argv, element_shells()))
+        pipeline = rewrite_for_g2g(argv, element_shells(), device_path=device_path)
+        command, env = g2g_command(pipeline)
+        if device_path:
+            help_text = subprocess.check_output(
+                [command[0], "--help"], env=env, text=True
+            )
+            if "[--device-path]" not in help_text:
+                raise SystemExit(
+                    "mp-launch: --device-path needs a g2g-launch-py build with device-path reporting"
+                )
+            command.insert(1, "--device-path")
+            env["MP_DEVICE_PATH_REPORT"] = "1"
     else:
         raise SystemExit(
             f"mp-launch: unknown MP_BACKEND={backend!r}; use 'gst' or 'g2g'"

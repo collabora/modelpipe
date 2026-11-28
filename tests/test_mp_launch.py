@@ -35,6 +35,46 @@ def test_element_shells_finds_the_hosted_elements(shells):
     )
 
 
+def test_device_path_rewrite_requires_a_named_downloader(shells):
+    prefix = "nvdec ! mp_yolo device=cuda !".split()
+    suffix = "! videoconvert ! mp_face device=cuda ! fakesink".split()
+    implicit = mp_launch.rewrite_for_g2g(prefix + suffix[1:], shells, device_path=True)
+    explicit = mp_launch.rewrite_for_g2g(
+        prefix + ["cudadownload"] + suffix, shells, device_path=True
+    )
+    assert {"cudadownload", "wgpudownload"}.isdisjoint(implicit)
+    assert "wgpudownload" in explicit
+
+
+def test_device_path_reports_each_negotiated_gstreamer_branch(capsys):
+    gi = pytest.importorskip("gi")
+    try:
+        gi.require_version("Gst", "1.0")
+    except ValueError as error:
+        pytest.skip(str(error))
+    import mp_device_path
+
+    mp_device_path.Gst.init(None)
+    if not mp_device_path.Gst.ElementFactory.find("videotestsrc"):
+        pytest.skip("GStreamer videotestsrc is unavailable")
+    result = mp_device_path.main(
+        (
+            "videotestsrc num-buffers=2 ! video/x-raw,format=NV12,width=64,height=48 "
+            "! tee name=t ! queue name=first ! fakesink t. ! queue name=second ! fakesink"
+        ).split()
+    )
+    assert result == 0
+    links = [
+        line
+        for line in capsys.readouterr().err.splitlines()
+        if line.startswith("device-path ")
+    ]
+    assert len(links) == 6
+    assert all("SystemMemory NV12 | transfer=none" in link for link in links)
+    assert any(":src_0 ->" in link and ":first." in link for link in links)
+    assert any(":src_1 ->" in link and ":second." in link for link in links)
+
+
 def test_an_element_several_chains_feed_becomes_the_batching_host(shells):
     pipeline = (
         "videotestsrc ! mp_yolo name=detector "
@@ -667,6 +707,25 @@ def g2g_pipeline(*segments):
         text=True,
         timeout=120,
     )
+
+
+def test_device_path_uses_negotiated_glass2glass_caps(monkeypatch, capfd):
+    help_result = g2g_pipeline("--help")
+    if "[--device-path]" not in help_result.stdout:
+        pytest.skip("needs a g2g-launch-py build with device-path reporting")
+    monkeypatch.setenv("MP_BACKEND", "g2g")
+    result = mp_launch.main(
+        "--device-path videotestsrc num-buffers=2 ! video/x-raw,format=RGBA,width=64,height=48 ! fakesink".split()
+    )
+    assert result == 0
+    links = [
+        line
+        for line in capfd.readouterr().err.splitlines()
+        if line.startswith("device-path ")
+    ]
+    assert len(links) == 2
+    assert all("System RGBA | transfer=none" in link for link in links)
+    assert all("format=RGBA,width=64,height=48" in link for link in links)
 
 
 @pytest.mark.skipif(

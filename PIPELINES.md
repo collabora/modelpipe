@@ -95,6 +95,29 @@ PYO3_PYTHON=$(which python) cargo build --release -p g2g-python --features ml \
   --bin g2g-launch-py
 ```
 
+### Inspecting the device path
+
+Put `--device-path` before the pipeline to print negotiated video links to
+standard error while it runs. Each line gives the two pads, memory type, pixel
+format or codec, and any device transfer at the producing element. The `sync`
+field names explicit synchronization at the consumer where the backend exposes
+it. `consumer` shows the hosted element's typed frame capabilities. Glass2Glass
+can carry NV12 on a link and convert to the consumer's declared pixel format
+within the CUDA host. `backend-managed` marks synchronization internal to the
+backend. Transfers inside opaque plugins and inference engines require profiling.
+
+```bash
+python mp-launch.py --device-path filesrc location=data/people.mp4 ! qtdemux ! h264parse ! nvh264dec \
+  ! 'video/x-raw(memory:CUDAMemory),format=NV12' ! cudadownload \
+  ! video/x-raw,format=NV12 ! fakesink
+```
+
+In this mode, a hardware video path that would fall back to downloaded frames
+fails. Add a downloader such as `cudadownload` where a consumer needs system
+memory. With `MP_BACKEND=g2g`, build `g2g-launch-py` with `--device-path` listed
+in its help and the features the pipeline uses. Glass2Glass can still insert a
+device bridge such as CUDA to wgpu.
+
 ## By task
 
 One or two lines per element. Paths are relative to the checkout.

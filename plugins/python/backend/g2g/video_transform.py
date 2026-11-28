@@ -16,6 +16,8 @@ the framework-agnostic per-frame hook the leaf element supplies (the same hook t
 gst backend drives from `do_transform_ip`).
 """
 
+import os
+
 from backend.g2g.aggregator import FrameBatchProcessingMixin
 from backend.g2g.analytics import analytics
 from backend.g2g.cuda_frames import rgb_device_frame
@@ -67,6 +69,11 @@ class VideoTransform(BaseTransform, FrameProcessingMixin, FrameBatchProcessingMi
         analytics.bind(sink)
         if self._only_on and not self.carries_only_on(DEVICE_FRAME):
             return None
+        if self.runs_exported_model and os.environ.get("MP_DEVICE_PATH_REPORT") == "1":
+            raise ValueError(
+                f"{type(self).__name__} needs system-memory frames for its exported model; "
+                "add an explicit frame downloader"
+            )
         self._ensure_model()
         self._ensure_started()
         with self.engine.stream_context():
