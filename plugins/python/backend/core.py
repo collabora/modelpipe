@@ -154,6 +154,15 @@ def ml_property_namespace(gobject):
         else:
             self.kwargs.pop("compile", None)
 
+    @gobject.Property(type=bool, default=True)
+    def allow_frame_download(self):
+        "Copy CUDA frames to host memory for an exported model instead of failing"
+        return self._allow_frame_download
+
+    @allow_frame_download.setter
+    def allow_frame_download(self, value):
+        self._allow_frame_download = value
+
     @gobject.Property(type=str, default="")
     def only_on(self):
         "Run only on frames carrying this blob, for example alert, or detections for any analytics object"
@@ -170,6 +179,7 @@ def ml_property_namespace(gobject):
         "input_format": input_format,
         "post_process": post_process,
         "compile": compile,
+        "allow_frame_download": allow_frame_download,
         "only_on": only_on,
     }
     for name, value_type, default, blurb in ENGINE_TUNABLES:
@@ -293,6 +303,7 @@ class MLEngineMixin:
         self._system_prompt = None
         self._prompt = None
         self._compile = False
+        self._allow_frame_download = True
         self._only_on = ""
         self._input_format = ENGINE_CHOOSES
         self._post_process = ENGINE_CHOOSES

@@ -62,9 +62,16 @@ def capabilities(element, memory, pixel_format):
     declared = getattr(element, "FRAME_CAPABILITIES", None)
     if declared is None:
         return None, None
-    kinds = {"SystemMemory": "system", "CUDAMemory": "cuda"}
-    if kinds.get(memory, memory) not in declared.memory_types or (
-        "*" not in declared.pixel_formats and pixel_format not in declared.pixel_formats
+    from backend.video_frame import ANY_PIXEL_FORMAT, CUDA_MEMORY, SYSTEM_MEMORY
+
+    memory_types = {"SystemMemory": SYSTEM_MEMORY, "CUDAMemory": CUDA_MEMORY}
+    accepts_pixel_format = (
+        ANY_PIXEL_FORMAT in declared.pixel_formats
+        or pixel_format in declared.pixel_formats
+    )
+    if (
+        memory_types.get(memory) not in declared.memory_types
+        or not accepts_pixel_format
     ):
         raise ValueError(
             f"{element.get_name()} does not accept {memory} {pixel_format}"
@@ -206,9 +213,11 @@ class DevicePath:
         ):
             return False
         caps = pad.get_pad_template_caps()
+        # v4l2 decoders output DMABuf frames, which the CPU maps without a copy
+        host_mapped = {"memory:SystemMemory", "memory:DMABuf"}
         return any(
             features.get_nth(i).startswith("memory:")
-            and features.get_nth(i) != "memory:SystemMemory"
+            and features.get_nth(i) not in host_mapped
             for index in range(caps.get_size())
             for features in [caps.get_features(index)]
             for i in range(features.get_size())

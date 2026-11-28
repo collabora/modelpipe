@@ -1110,6 +1110,21 @@ def test_a_cuda_frame_reaches_process_frames_as_an_rgb_tensor_on_the_device():
     assert len(sink.staged_objects) == 1
 
 
+def test_an_exported_model_refuses_a_cuda_frame_when_downloads_are_not_allowed():
+    pytest.importorskip("torch")
+
+    class ExportedModel(VideoTransform):
+        FRAME_CAPABILITIES = CUDA_INFERENCE_FRAME_CAPABILITIES
+
+    element = ExportedModel()
+    element.task_engine_name = "yolo"
+    element.engine_name = "onnx"
+    element.allow_frame_download = False
+
+    with pytest.raises(ValueError, match="explicit frame downloader"):
+        element.g2g_process_cuda(None, None, 8, 6, BT601_LIMITED_RANGE, StubMetaSink())
+
+
 #: A decoder surface pads each row out to a pitch wider than the frame.
 DECODER_ROW_PADDING = 64
 BLACK_LUMA = 16

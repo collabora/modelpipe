@@ -383,7 +383,7 @@ def element_name(node, constants):
     return None
 
 
-def rewrite_for_g2g(argv, shells, *, device_path=False):
+def rewrite_for_g2g(argv, shells, *, downloading_converters=DOWNLOADING_CONVERTERS):
     """Translate `gst-launch` arguments into the ones `g2g-launch-py` takes.
 
     Works on the argument list rather than one joined string so a property value
@@ -412,10 +412,7 @@ def rewrite_for_g2g(argv, shells, *, device_path=False):
         if upstream_on_cuda and converts_cuda_frames(segment):
             rewritten.pop()
             continue
-        downloads = segment[0] in DOWNLOADING_CONVERTERS and (
-            not device_path or segment[0] == "cudadownload"
-        )
-        if upstream_on_cuda and downloads:
+        if upstream_on_cuda and segment[0] in downloading_converters:
             consumer = first_after_converters(parts, index)
             if consumer is not None and takes_system_rgba(parts[consumer], shells):
                 rewritten.extend(CUDA_TO_SYSTEM_RGBA)
@@ -760,6 +757,18 @@ def g2g_command(pipeline):
     return [required_g2g_binary(), "--threads", *pipeline], launch_environment()
 
 
+def refuse_frame_downloads(pipeline):
+    return [
+        token
+        for segment in segments(pipeline)
+        for token in (
+            [*segment, "allow-frame-download=false"]
+            if segment[0] == PY_ELEMENT and CUDA_FRAMES_PROPERTY in segment
+            else segment
+        )
+    ]
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv == ["--help"] or argv == ["-h"]:
@@ -783,18 +792,17 @@ def main(argv=None):
         else:
             command, env = gst_command(argv)
     elif backend == "g2g":
-        pipeline = rewrite_for_g2g(argv, element_shells(), device_path=device_path)
+        if device_path:
+            pipeline = refuse_frame_downloads(
+                rewrite_for_g2g(
+                    argv, element_shells(), downloading_converters=("cudadownload",)
+                )
+            )
+        else:
+            pipeline = rewrite_for_g2g(argv, element_shells())
         command, env = g2g_command(pipeline)
         if device_path:
-            help_text = subprocess.check_output(
-                [command[0], "--help"], env=env, text=True
-            )
-            if "[--device-path]" not in help_text:
-                raise SystemExit(
-                    "mp-launch: --device-path needs a g2g-launch-py build with device-path reporting"
-                )
             command.insert(1, "--device-path")
-            env["MP_DEVICE_PATH_REPORT"] = "1"
     else:
         raise SystemExit(
             f"mp-launch: unknown MP_BACKEND={backend!r}; use 'gst' or 'g2g'"

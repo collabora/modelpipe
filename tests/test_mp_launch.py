@@ -38,12 +38,25 @@ def test_element_shells_finds_the_hosted_elements(shells):
 def test_device_path_rewrite_requires_a_named_downloader(shells):
     prefix = "nvdec ! mp_yolo device=cuda !".split()
     suffix = "! videoconvert ! mp_face device=cuda ! fakesink".split()
-    implicit = mp_launch.rewrite_for_g2g(prefix + suffix[1:], shells, device_path=True)
+    named = ("cudadownload",)
+    implicit = mp_launch.rewrite_for_g2g(
+        prefix + suffix[1:], shells, downloading_converters=named
+    )
     explicit = mp_launch.rewrite_for_g2g(
-        prefix + ["cudadownload"] + suffix, shells, device_path=True
+        prefix + ["cudadownload"] + suffix, shells, downloading_converters=named
     )
     assert {"cudadownload", "wgpudownload"}.isdisjoint(implicit)
     assert "wgpudownload" in explicit
+
+
+def test_device_path_refuses_frame_downloads_only_on_hosted_cuda_elements(shells):
+    pipeline = "nvdec ! mp_yolo device=cuda ! fakesink".split()
+    refused = mp_launch.refuse_frame_downloads(
+        mp_launch.rewrite_for_g2g(pipeline, shells)
+    )
+    yolo_end = refused.index("device=cuda") + 1
+    assert refused[yolo_end] == "allow-frame-download=false"
+    assert refused.count("allow-frame-download=false") == 1
 
 
 def test_device_path_reports_each_negotiated_gstreamer_branch(capsys):
