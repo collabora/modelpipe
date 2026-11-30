@@ -33,7 +33,8 @@ dependencies = [
     "jinja2>=3.1.6",
     "accelerate>=1.13.0",
     "huggingface-hub",
-    "pillow",
+    "pillow>=13.0.0; python_version >= '3.11'",
+    "pillow; python_version < '3.11'",
     "sentencepiece",
     "protobuf",
     "pyopengl",
@@ -226,5 +227,11 @@ dev-mode-dirs = ["plugins/python"]
 only-include = ["plugins", "PIPELINES.md"]
 
 [tool.uv]
+# Patched releases require newer Python versions than the JetPack 6 runtime.
+constraint-dependencies = [
+    "filelock>=4.2.1; python_version >= '3.11'",
+    "keras>=3.15.0; python_version >= '3.11'",
+    "soupsieve>=4.0.0; python_full_version >= '3.11.5'",
+]
 # tensorflow-text has no python 3.14 wheel
 override-dependencies = ["tensorflow-text; sys_platform == 'never'"]
